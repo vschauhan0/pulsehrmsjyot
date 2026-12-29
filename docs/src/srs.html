@@ -1,0 +1,58 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>PulseHR – Software Requirements Specification</title><link rel="stylesheet" href="style.css">
+<style>body{font-size:9.1pt;line-height:1.36} h2{font-size:11pt;margin:9px 0 4px} table{font-size:8.3pt;margin:3px 0 6px} th,td{padding:2.5px 5px} ul,ol{margin:2px 0 4px} p{margin:2px 0 4px} @page{margin:12mm 13mm}</style></head><body>
+<h1 style="font-size:17pt">PulseHR – Software Requirements Specification</h1>
+<p class="meta">HRMS Attendance &amp; Monthly Payroll-Lock Platform · Version 1.0</p>
+
+<h2>1. Introduction</h2>
+<p>PulseHR is a web-based Human Resource Management System for multi-department companies. Employees record daily attendance, managers monitor and correct their department's attendance, and HR administrators produce monthly attendance summaries and lock payroll periods so the figures used for payroll can no longer change.</p>
+<h2>2. Purpose</h2>
+<p>This document defines the functional and non-functional requirements of the implemented release, for developers, testers and evaluators.</p>
+<h2>3. Scope</h2>
+<p><b>In scope:</b> authentication; role-based dashboards; Punch IN/OUT with multiple sessions per day; attendance history; missing-punch detection; manager/HR regularization with audit trail; employee and department management; monthly summaries; immutable payroll lock with snapshots; CSV reports; audit log. <b>Out of scope:</b> leave, holiday and shift calendars, salary computation, biometric/geo-fenced punching, email notifications, multi-company tenancy.</p>
+
+<h2>4. User roles</h2>
+<table><tr><th style="width:13%">Role</th><th>Capabilities</th></tr>
+<tr><td>EMPLOYEE</td><td>Punch IN/OUT, view own dashboard, history, monthly summary, notifications and lock status. Cannot edit submitted punches.</td></tr>
+<tr><td>MANAGER</td><td>View own department's employees, daily logs, worked hours, missing punches and analytics; regularize incomplete/flagged sessions of own department; view regularization history; department reports and CSV.</td></tr>
+<tr><td>HR_ADMIN</td><td>All departments: employees, user accounts, departments, attendance monitoring and regularization, monthly summaries, payroll lock, lock history, reports/CSV, audit logs.</td></tr></table>
+
+<h2>5. Functional requirements</h2>
+<table><tr><th style="width:8%">ID</th><th>Requirement</th></tr>
+<tr><td>FR-1</td><td>Users sign in with email or employee ID and password (show/hide, "remember me"); are redirected to their role dashboard; can log out and change password. Inactive users are refused.</td></tr>
+<tr><td>FR-2</td><td>The navigation shows only pages permitted for the role; every page and API enforces the role on the server.</td></tr>
+<tr><td>FR-3</td><td>Employees punch IN only when not punched in and OUT only with an open session; duplicate IN and OUT-without-IN are rejected; timestamps come from the server.</td></tr>
+<tr><td>FR-4</td><td>Multiple sessions per day are supported; worked hours sum completed sessions only; incomplete sessions are flagged for review.</td></tr>
+<tr><td>FR-5</td><td>Employee dashboard shows profile, today's status, current IN time, OUT status, worked hours, monthly cards (days present, total/average hours, incomplete days) and history with date-range, month and status filters.</td></tr>
+<tr><td>FR-6</td><td>Manager dashboard shows department totals (employees, present, absent/no punch, incomplete, hours), charts, today's team status and missing-punch detection (open sessions, missing OUT, long sessions).</td></tr>
+<tr><td>FR-7</td><td>Regularization captures employee, date, existing punches, corrected IN/OUT, mandatory reason and remark; validates timestamps, department scope and lock state; keeps original values; records manager and time; writes an audit entry; summaries update immediately.</td></tr>
+<tr><td>FR-8</td><td>HR manages employees (create, edit, department, reporting manager, designation, role, activate/deactivate) and departments (CRUD; deletion blocked while employees are assigned).</td></tr>
+<tr><td>FR-9</td><td>HR generates a monthly summary by month/year with optional department/employee filters: days present, worked hours, incomplete, pending-review and regularized days, status, totals.</td></tr>
+<tr><td>FR-10</td><td>HR locks an ended month after a confirmation dialog; the system stores locker, time and an immutable per-employee snapshot; afterwards punches, regularizations and edits for that month are rejected; locked periods cannot be reopened in the UI.</td></tr>
+<tr><td>FR-11</td><td>CSV exports (monthly, department-wise, incomplete, working hours, payroll lock history) respect role and department scope.</td></tr>
+<tr><td>FR-12</td><td>Sensitive operations are written to an append-only audit log that HR can filter and inspect.</td></tr></table>
+
+<h2>6. Non-functional requirements</h2>
+<ul>
+<li><b>Security:</b> bcrypt password hashing; opaque session token in an HTTP-only, SameSite=Lax cookie (Secure in production) with server-side HMAC-hashed storage; server-side RBAC and department scoping on every API; Zod validation and control-character stripping; same-origin check on state-changing requests; login rate limiting; security headers; CSV formula-injection protection; no secrets in the repository.</li>
+<li><b>Integrity:</b> transactions for all writes; period SHARE/UPDATE row locks between attendance writes and payroll locking; per-employee advisory locks; database CHECK constraints, partial unique index and triggers enforcing the lock independently of the application.</li>
+<li><b>Usability:</b> responsive layout (desktop to mobile drawer navigation, scrollable tables, mobile-sized dialogs); loading, empty and error states; toast confirmations.</li>
+<li><b>Performance:</b> indexed queries on employee/date/status; dashboards computed from live data in a single round of queries.</li>
+<li><b>Maintainability:</b> TypeScript, service layer shared by pages and REST routes, consistent JSON envelope <code>{success, data | error}</code>, automated unit and integration tests.</li>
+<li><b>Portability:</b> deployable on Vercel with Neon PostgreSQL; runs locally with any PostgreSQL ≥ 14.</li></ul>
+
+<h2>7. Major workflows</h2>
+<ol>
+<li><b>Daily attendance:</b> login → Punch IN (server time, session OPEN) → optional breaks as further OUT/IN pairs → Punch OUT (COMPLETED, hours updated).</li>
+<li><b>Missing punch:</b> session left open &gt; 16 h → marked INCOMPLETE and shown to the manager → manager opens Regularize, enters corrected times, reason and remark → session REGULARIZED, history and audit kept.</li>
+<li><b>Month close:</b> HR selects the month → Generate Summary → reviews incomplete days → Lock → confirmation → snapshot stored, period LOCKED, month read-only everywhere.</li></ol>
+
+<h2>8. Assumptions and constraints</h2>
+<ul>
+<li>One business timezone (<code>APP_TIMEZONE</code>, default Asia/Kolkata) defines attendance dates; a session belongs to the date of its punch IN.</li>
+<li>No working-day/leave calendar: absence is never inferred; "Absent today" means active employees with no punch today.</li>
+<li>Only users with the EMPLOYEE role record attendance; each manager manages one department; users are deactivated rather than deleted.</li>
+<li>A month can be locked only after it has ended; exceptional corrections to locked data require the audited out-of-band recovery script.</li></ul>
+
+<h2>9. Technology stack</h2>
+<p>Next.js 15.5 (App Router) · React 19 · TypeScript 5.9 · Tailwind CSS 4 · shadcn/ui (Radix) · Lucide · Recharts 3 · React Hook Form 7 · Zod 4 · Next.js Route Handlers (REST) · Prisma ORM 6.19 · PostgreSQL (Neon) · bcryptjs · Vitest 3 · Vercel · GitHub.</p>
+</body></html>

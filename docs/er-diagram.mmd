@@ -1,0 +1,111 @@
+erDiagram
+    departments ||--o{ users : "has members (department_id)"
+    users |o--o| departments : "manages (manager_id, unique)"
+    users |o--o{ users : "reports to (manager_id)"
+    users ||--o{ attendance_sessions : "records (employee_id)"
+    attendance_sessions ||--o{ attendance_regularizations : "corrected by (attendance_session_id)"
+    users ||--o{ attendance_regularizations : "employee (employee_id)"
+    users ||--o{ attendance_regularizations : "regularized by (manager_id)"
+    users |o--o{ payroll_periods : "locks (locked_by)"
+    payroll_periods ||--o{ payroll_attendance_snapshots : "contains (payroll_period_id)"
+    users ||--o{ payroll_attendance_snapshots : "summarized (employee_id)"
+    users |o--o{ audit_logs : "performs (actor_id)"
+    users ||--o{ auth_sessions : "signs in (user_id)"
+
+    departments {
+        uuid id PK
+        varchar code UK
+        varchar name UK
+        varchar description
+        RecordStatus status
+        uuid manager_id FK,UK
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    users {
+        uuid id PK
+        varchar employee_code UK
+        varchar name
+        varchar email UK
+        varchar password_hash
+        Role role
+        uuid department_id FK
+        varchar designation
+        uuid manager_id FK
+        RecordStatus status
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    attendance_sessions {
+        uuid id PK
+        uuid employee_id FK
+        date attendance_date
+        timestamptz punch_in
+        timestamptz punch_out
+        SessionStatus status
+        varchar review_flag
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    attendance_regularizations {
+        uuid id PK
+        uuid attendance_session_id FK
+        uuid employee_id FK
+        uuid manager_id FK
+        date attendance_date
+        timestamptz original_punch_in
+        timestamptz original_punch_out
+        SessionStatus original_status
+        timestamptz corrected_punch_in
+        timestamptz corrected_punch_out
+        varchar reason
+        varchar remark
+        RegularizationStatus status
+        timestamptz created_at
+    }
+    payroll_periods {
+        uuid id PK
+        smallint month UK
+        smallint year UK
+        PayrollStatus status
+        uuid locked_by FK
+        timestamptz locked_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    payroll_attendance_snapshots {
+        uuid id PK
+        uuid payroll_period_id FK
+        uuid employee_id FK
+        varchar employee_code_snapshot
+        varchar employee_name_snapshot
+        varchar department_name_snapshot
+        int days_present
+        int total_worked_minutes
+        int incomplete_days
+        int regularized_days
+        int pending_review_days
+        varchar attendance_status
+        timestamptz generated_at
+    }
+    audit_logs {
+        uuid id PK
+        uuid actor_id FK
+        varchar action
+        varchar entity_type
+        varchar entity_id
+        jsonb old_value
+        jsonb new_value
+        varchar ip_address
+        timestamptz created_at
+    }
+    auth_sessions {
+        uuid id PK
+        varchar token_hash UK
+        uuid user_id FK
+        timestamptz expires_at
+        varchar ip_address
+        varchar user_agent
+        timestamptz created_at
+        timestamptz last_seen_at
+    }

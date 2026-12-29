@@ -1,0 +1,92 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>PulseHR – Local Setup Guide</title><link rel="stylesheet" href="style.css"></head><body>
+<h1>PulseHR – Local Setup Guide</h1>
+<p class="subtitle">Run the HRMS Attendance &amp; Payroll-Lock platform on your machine</p>
+<p class="meta">Applies to Windows, macOS and Linux. Commands are shown for a POSIX shell; Windows PowerShell equivalents are noted where they differ.</p>
+
+<h2>1. Prerequisites</h2>
+<ul><li>A machine with 4 GB RAM or more and ~1 GB free disk space.</li><li>Internet access for installing npm packages (and downloading Google Fonts on first build).</li><li>Permission to install software and run a local PostgreSQL server.</li></ul>
+
+<h2>2. Required software and versions</h2>
+<table><tr><th>Software</th><th>Version</th><th>Notes</th></tr>
+<tr><td>Node.js</td><td>20.9 or newer (LTS 22 recommended)</td><td>Developed and tested on Node.js 26.15. npm is included.</td></tr>
+<tr><td>npm</td><td>10+</td><td>npm 11 blocks dependency install scripts unless approved – see Troubleshooting.</td></tr>
+<tr><td>PostgreSQL</td><td>14 or newer</td><td>Tested on PostgreSQL 18. A hosted Neon database also works.</td></tr>
+<tr><td>Git</td><td>2.30+</td><td>To clone the repository.</td></tr></table>
+<p>Main libraries (installed automatically): Next.js 15.5.31, React 19.1.0, TypeScript 5.9.3, Prisma 6.19.3, Tailwind CSS 4.3, Zod 4.6, Recharts 3.11, Vitest 3.2.</p>
+
+<h2>3. Node.js installation</h2>
+<p>Download the LTS installer from <code>https://nodejs.org</code> (or use a version manager such as <code>nvm</code> / <code>nvm-windows</code> / <code>fnm</code>). Verify:</p>
+<pre>node -v    # v20.9.0 or newer
+npm -v</pre>
+
+<h2>4. PostgreSQL setup</h2>
+<p><b>Option A – local install.</b> Install PostgreSQL from <code>https://www.postgresql.org/download/</code> and note the port (5432 by default) and the <code>postgres</code> password. Create two databases, one for the app and one for automated tests:</p>
+<pre>psql -U postgres -h localhost -c "CREATE DATABASE pulsehr;"
+psql -U postgres -h localhost -c "CREATE DATABASE pulsehr_test;"</pre>
+<p><b>Option B – Docker.</b></p>
+<pre>docker run -d --name pulsehr-db -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:16
+docker exec pulsehr-db psql -U postgres -c "CREATE DATABASE pulsehr;" -c "CREATE DATABASE pulsehr_test;"</pre>
+<p><b>Option C – Neon.</b> Create a project at <code>https://neon.tech</code>; copy the <i>pooled</i> connection string for <code>DATABASE_URL</code> and the <i>direct</i> (non-pooled) string for <code>DIRECT_URL</code>.</p>
+
+<h2>5. Git installation</h2>
+<p>Install Git from <code>https://git-scm.com/downloads</code> (Windows installs Git Bash). Verify with <code>git --version</code>.</p>
+
+<h2>6. Clone the repository</h2>
+<pre>git clone &lt;repository-url&gt; pulsehr
+cd pulsehr</pre>
+
+<h2>7. Install dependencies</h2>
+<pre>npm install</pre>
+<p><code>postinstall</code> runs <code>prisma generate</code>. The approved install scripts (Prisma engines, esbuild) are listed under <code>allowScripts</code> in <code>package.json</code>.</p>
+
+<h2>8. Environment configuration</h2>
+<pre>cp .env.example .env          # PowerShell: Copy-Item .env.example .env
+cp .env.test.example .env.test</pre>
+<p>Edit <code>.env</code>:</p>
+<table><tr><th style="width:22%">Variable</th><th>Example / description</th></tr>
+<tr><td>DATABASE_URL</td><td><code>postgresql://postgres:postgres@localhost:5432/pulsehr?schema=public</code> (Neon: pooled URL)</td></tr>
+<tr><td>DIRECT_URL</td><td>Same as DATABASE_URL locally; Neon: direct (non-pooled) URL, used by migrations.</td></tr>
+<tr><td>AUTH_SECRET</td><td>Random string of at least 32 characters. Generate: <code>node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"</code></td></tr>
+<tr><td>APP_URL</td><td><code>http://localhost:3000</code></td></tr>
+<tr><td>APP_TIMEZONE</td><td>IANA timezone for attendance dates, e.g. <code>Asia/Kolkata</code>.</td></tr></table>
+<p><code>.env.test</code> must point to a database whose name contains <code>test</code>; the test suite refuses to run otherwise because it wipes that database.</p>
+
+<h2>9. Database migration</h2>
+<pre>npx prisma migrate deploy     # applies prisma/migrations (tables, constraints, triggers)
+# during development you can use: npm run db:migrate</pre>
+
+<h2>10. Sample data seeding</h2>
+<pre>npm run db:seed               # seeds an empty database
+npm run db:reset-demo         # WIPES all data and reseeds (SEED_RESET=true)</pre>
+<p>The seed creates 3 departments, 1 HR administrator, 3 managers and 12 employees (one deactivated), about three months of attendance relative to today, several incomplete/flagged days, three regularizations, and locks the month two months back through the real payroll workflow.</p>
+
+<h2>11. Start the development server</h2>
+<pre>npm run dev</pre>
+<p>Open <code>http://localhost:3000</code> and sign in with a demo account (section 14).</p>
+
+<h2>12. Production build and tests</h2>
+<pre>npm run build                 # prisma generate + next build
+npm start                     # serves the production build on port 3000
+npm run typecheck && npm run lint
+npm test                      # unit + integration tests (uses .env.test database)
+BASE_URL=http://localhost:3000 node scripts/smoke-test.mjs   # end-to-end API smoke test</pre>
+
+<h2>13. Troubleshooting</h2>
+<table><tr><th style="width:32%">Problem</th><th>Solution</th></tr>
+<tr><td><code>P1001: Can't reach database server</code></td><td>Check that PostgreSQL is running and the host/port/password in <code>DATABASE_URL</code> are correct (Windows installers sometimes use port 5433).</td></tr>
+<tr><td><code>AUTH_SECRET must be set…</code></td><td>Set <code>AUTH_SECRET</code> to 32+ characters in <code>.env</code> and restart the server.</td></tr>
+<tr><td>Prisma client missing / <code>@prisma/client did not initialize</code></td><td>Run <code>npx prisma generate</code>. With npm 11, also run <code>npm install-scripts approve prisma @prisma/client @prisma/engines esbuild</code> then <code>npm rebuild</code>.</td></tr>
+<tr><td>Seed prints "already contains users – skipping"</td><td>Use <code>npm run db:reset-demo</code> to wipe and reseed.</td></tr>
+<tr><td>Login says "Too many failed attempts"</td><td>Five failed logins per identifier lock it for 15 minutes; wait, or reseed the demo database.</td></tr>
+<tr><td>Attendance writes fail with <code>PAYROLL_PERIOD_LOCKED</code></td><td>Expected for locked months. The lock is permanent by design; see <code>scripts/admin-recovery.ts</code> for the audited exception procedure.</td></tr>
+<tr><td>Times appear shifted</td><td>All times are shown in <code>APP_TIMEZONE</code>, not the browser timezone. Rebuild after changing it.</td></tr>
+<tr><td>Port 3000 in use</td><td><code>npm run dev -- -p 3001</code> and update <code>APP_URL</code>.</td></tr>
+<tr><td>Tests refuse to run</td><td>Create <code>.env.test</code> with a database name containing <code>test</code>.</td></tr></table>
+
+<h2>14. Demo login credentials</h2>
+<table><tr><th>Role</th><th>Email</th><th>Employee ID</th><th>Password</th></tr>
+<tr><td>HR_ADMIN</td><td>hr@pulsehr.demo</td><td>HR001</td><td>PulseHR@123</td></tr>
+<tr><td>MANAGER (Engineering)</td><td>manager@pulsehr.demo</td><td>MGR001</td><td>PulseHR@123</td></tr>
+<tr><td>EMPLOYEE (Engineering)</td><td>employee@pulsehr.demo</td><td>EMP001</td><td>PulseHR@123</td></tr></table>
+<p class="note">Other seeded accounts (same password): neha.kapoor@pulsehr.demo (Sales manager), rahul.verma@pulsehr.demo (Operations manager), and employees EMP002–EMP011. EMP012 is deactivated. These credentials are for demonstration only – change or remove them in any real deployment.</p>
+</body></html>

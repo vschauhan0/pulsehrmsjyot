@@ -1,0 +1,229 @@
+// PulseHR – HRMS Attendance & Monthly Payroll-Lock Platform
+// PostgreSQL schema managed by Prisma ORM.
+//
+// Conventions
+// - UUID primary keys everywhere.
+// - All instants are stored as `timestamptz` (UTC on the wire).
+// - `attendanceDate` is a calendar DATE in the business timezone (APP_TIMEZONE),
+//   computed on the server from the punch-in instant.
+// - Additional database-level guarantees that Prisma cannot express
+//   (partial unique index, CHECK constraints, payroll-lock trigger) live in
+//   prisma/migrations/*_integrity_constraints/migration.sql.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum Role {
+  EMPLOYEE
+  MANAGER
+  HR_ADMIN
+}
+
+enum RecordStatus {
+  ACTIVE
+  INACTIVE
+}
+
+/// OPEN        – punched IN, not yet punched OUT (current working session)
+/// COMPLETED   – punched IN and OUT normally
+/// INCOMPLETE  – missing OUT (auto-flagged stale open session); excluded from worked hours
+/// REGULARIZED – corrected by a manager / HR through the regularization workflow
+enum SessionStatus {
+  OPEN
+  COMPLETED
+  INCOMPLETE
+  REGULARIZED
+}
+
+enum PayrollStatus {
+  OPEN
+  LOCKED
+}
+
+enum RegularizationStatus {
+  APPLIED
+}
+
+model Department {
+  id          String       @id @default(uuid()) @db.Uuid
+  code        String       @unique @db.VarChar(20)
+  name        String       @unique @db.VarChar(120)
+  description String?      @db.VarChar(500)
+  status      RecordStatus @default(ACTIVE)
+  managerId   String?      @unique @map("manager_id") @db.Uuid
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  manager User?  @relation("DepartmentManager", fields: [managerId], references: [id], onDelete: SetNull)
+  members User[] @relation("DepartmentMembers")
+
+  @@map("departments")
+}
+
+model User {
+  id           String       @id @default(uuid()) @db.Uuid
+  employeeCode String       @unique @map("employee_code") @db.VarChar(20)
+  name         String       @db.VarChar(120)
+  email        String       @unique @db.VarChar(255)
+  passwordHash String       @map("password_hash") @db.VarChar(100)
+  role         Role         @default(EMPLOYEE)
+  departmentId String?      @map("department_id") @db.Uuid
+  designation  String?      @db.VarChar(120)
+  managerId    String?      @map("manager_id") @db.Uuid
+  status       RecordStatus @default(ACTIVE)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  department        Department? @relation("DepartmentMembers", fields: [departmentId], references: [id], onDelete: Restrict)
+  managedDepartment Department? @relation("DepartmentManager")
+  manager           User?       @relation("ReportingLine", fields: [managerId], references: [id], onDelete: SetNull)
+  reports           User[]      @relation("ReportingLine")
+
+  sessions                AttendanceSession[]
+  regularizationsReceived AttendanceRegularization[] @relation("RegularizationEmployee")
+  regularizationsMade     AttendanceRegularization[] @relation("RegularizationManager")
+  lockedPayrollPeriods    PayrollPeriod[]
+  snapshots               PayrollAttendanceSnapshot[]
+  auditLogs               AuditLog[]
+  authSessions            AuthSession[]
+
+  @@index([departmentId])
+  @@index([role, status])
+  @@map("users")
+}
+
+model AttendanceSession {
+  id             String        @id @default(uuid()) @db.Uuid
+  employeeId     String        @map("employee_id") @db.Uuid
+  /// Business-timezone calendar date the session belongs to (date of punch IN).
+  attendanceDate DateTime      @map("attendance_date") @db.Date
+  punchIn        DateTime      @map("punch_in") @db.Timestamptz(3)
+  punchOut       DateTime?     @map("punch_out") @db.Timestamptz(3)
+  status         SessionStatus @default(OPEN)
+  /// Set when the session needs manager attention (e.g. MISSING_OUT, LONG_SESSION).
+  reviewFlag     String?       @map("review_flag") @db.VarChar(40)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  employee        User                       @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  regularizations AttendanceRegularization[]
+
+  @@index([employeeId, attendanceDate])
+  @@index([attendanceDate])
+  @@index([status])
+  @@map("attendance_sessions")
+}
+
+model AttendanceRegularization {
+  id                  String               @id @default(uuid()) @db.Uuid
+  attendanceSessionId String               @map("attendance_session_id") @db.Uuid
+  employeeId          String               @map("employee_id") @db.Uuid
+  /// The manager (or HR administrator) who performed the correction.
+  managerId           String               @map("manager_id") @db.Uuid
+  attendanceDate      DateTime             @map("attendance_date") @db.Date
+  originalPunchIn     DateTime             @map("original_punch_in") @db.Timestamptz(3)
+  originalPunchOut    DateTime?            @map("original_punch_out") @db.Timestamptz(3)
+  originalStatus      SessionStatus        @map("original_status")
+  correctedPunchIn    DateTime             @map("corrected_punch_in") @db.Timestamptz(3)
+  correctedPunchOut   DateTime             @map("corrected_punch_out") @db.Timestamptz(3)
+  reason              String               @db.VarChar(200)
+  remark              String               @db.VarChar(1000)
+  status              RegularizationStatus @default(APPLIED)
+  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  session  AttendanceSession @relation(fields: [attendanceSessionId], references: [id], onDelete: Restrict)
+  employee User              @relation("RegularizationEmployee", fields: [employeeId], references: [id], onDelete: Restrict)
+  manager  User              @relation("RegularizationManager", fields: [managerId], references: [id], onDelete: Restrict)
+
+  @@index([employeeId, attendanceDate])
+  @@index([managerId])
+  @@index([attendanceSessionId])
+  @@map("attendance_regularizations")
+}
+
+model PayrollPeriod {
+  id        String        @id @default(uuid()) @db.Uuid
+  month     Int           @db.SmallInt
+  year      Int           @db.SmallInt
+  status    PayrollStatus @default(OPEN)
+  lockedBy  String?       @map("locked_by") @db.Uuid
+  lockedAt  DateTime?     @map("locked_at") @db.Timestamptz(3)
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  locker    User?                       @relation(fields: [lockedBy], references: [id], onDelete: Restrict)
+  snapshots PayrollAttendanceSnapshot[]
+
+  @@unique([year, month])
+  @@index([status])
+  @@map("payroll_periods")
+}
+
+model PayrollAttendanceSnapshot {
+  id                     String   @id @default(uuid()) @db.Uuid
+  payrollPeriodId        String   @map("payroll_period_id") @db.Uuid
+  employeeId             String   @map("employee_id") @db.Uuid
+  employeeCodeSnapshot   String   @map("employee_code_snapshot") @db.VarChar(20)
+  employeeNameSnapshot   String   @map("employee_name_snapshot") @db.VarChar(120)
+  departmentNameSnapshot String?  @map("department_name_snapshot") @db.VarChar(120)
+  daysPresent            Int      @map("days_present")
+  totalWorkedMinutes     Int      @map("total_worked_minutes")
+  incompleteDays         Int      @map("incomplete_days")
+  regularizedDays        Int      @map("regularized_days")
+  pendingReviewDays      Int      @default(0) @map("pending_review_days")
+  attendanceStatus       String   @map("attendance_status") @db.VarChar(30)
+  generatedAt            DateTime @default(now()) @map("generated_at") @db.Timestamptz(3)
+
+  payrollPeriod PayrollPeriod @relation(fields: [payrollPeriodId], references: [id], onDelete: Restrict)
+  employee      User          @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+
+  @@unique([payrollPeriodId, employeeId])
+  @@index([employeeId])
+  @@map("payroll_attendance_snapshots")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  action     String   @db.VarChar(60)
+  entityType String   @map("entity_type") @db.VarChar(60)
+  entityId   String?  @map("entity_id") @db.VarChar(64)
+  oldValue   Json?    @map("old_value")
+  newValue   Json?    @map("new_value")
+  ipAddress  String?  @map("ip_address") @db.VarChar(64)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  actor User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@index([createdAt])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+/// Server-side login sessions. The browser only holds an opaque random token in an
+/// HTTP-only cookie; the database stores its SHA-256 hash.
+model AuthSession {
+  id         String   @id @default(uuid()) @db.Uuid
+  tokenHash  String   @unique @map("token_hash") @db.VarChar(64)
+  userId     String   @map("user_id") @db.Uuid
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(3)
+  ipAddress  String?  @map("ip_address") @db.VarChar(64)
+  userAgent  String?  @map("user_agent") @db.VarChar(300)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  lastSeenAt DateTime @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("auth_sessions")
+}
